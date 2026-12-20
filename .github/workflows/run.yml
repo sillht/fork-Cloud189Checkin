@@ -7,9 +7,10 @@ on:
     types: started
   workflow_dispatch:
   schedule:
-    # 一天 4 次机会（北京时间约 9:17 / 13:17 / 17:17 / 21:17，GitHub 忙时会延后或跳过）
-    # 当天（北京时间）已签到成功后，其余定时运行会自动跳过，不会重复签到和推送
-    - cron: 17 1,5,9,13 * * *
+    # 一天 2 次机会（北京时间约 11:23 / 17:43，避开全球整点高峰，GitHub 忙时会延后或跳过）
+    # 当天（北京时间）已签到成功后，第二次定时运行会自动跳过，不会重复签到和推送
+    - cron: 23 3 * * *
+    - cron: 43 9 * * *
 
 # 同一时间只跑一个，避免两次运行同时签到
 concurrency:
@@ -91,14 +92,14 @@ jobs:
           TY_PASSWORD_1: ${{ secrets.TY_PASSWORD_1 }}
           SENDKEY: ${{ secrets.SENDKEY }}
         run: |
-          for i in 1 2 3; do
-            if timeout 30m npm start; then
-              exit 0
-            fi
-            echo "第 $i 次运行失败"
-            [ "$i" -lt 3 ] && sleep 30
-          done
-          exit 1
+          set -o pipefail
+          # 单次只试 1 次，避免失败时连发多条报错消耗 Server酱每日免费额度；
+          # 必须退出码为 0 且日志中确实出现"个人签到任务:"才算成功，防止 Can not get session 等被吞掉的错误误标为"今日已签到"
+          timeout 30m npm start 2>&1 | tee /tmp/checkin-run.log
+          if ! grep -q "个人签到任务:" /tmp/checkin-run.log; then
+            echo "::error::未检测到个人签到任务成功日志，判定本次签到失败，不写入今日已签到标记"
+            exit 1
+          fi
 
       - name: ✅ Mark today as done
         run: |
