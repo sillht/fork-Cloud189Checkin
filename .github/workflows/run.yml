@@ -38,8 +38,8 @@ jobs:
       - name: 🚦 Decide
         id: decide
         run: |
-          # 只有定时触发才会因"今天已签到"而跳过；手动/推送触发总是执行
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ steps.marker.outputs.cache-hit }}" = "true" ]; then
+          # 今天已签到则跳过；只有手动点 Run workflow（workflow_dispatch）才强制执行
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ] && [ "${{ steps.marker.outputs.cache-hit }}" = "true" ]; then
             echo "今天（${{ steps.date.outputs.today }}）已签到成功，本次跳过"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -50,7 +50,10 @@ jobs:
     needs: check-today
     if: needs.check-today.outputs.skip != 'true'
     runs-on: ubuntu-latest
-    environment: user
+    environment:
+      name: user
+      # 只用这个环境里的密钥，不产生"部署"记录
+      deployment: false
     steps:
       - name: 🔀 random delay 0-300 seconds
         run: sleep $((RANDOM % 301))
@@ -137,4 +140,4 @@ jobs:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
           retain_days: 0
-          keep_minimum_runs: 100
+          keep_minimum_runs: 30
