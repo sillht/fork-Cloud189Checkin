@@ -7,9 +7,48 @@ on:
     types: started
   workflow_dispatch:
   schedule:
-    - cron: 30 1 * * *
+    # 一天 4 次机会（北京时间约 9:17 / 13:17 / 17:17 / 21:17，GitHub 忙时会延后或跳过）
+    # 当天（北京时间）已签到成功后，其余定时运行会自动跳过，不会重复签到和推送
+    - cron: 17 1,5,9,13 * * *
+
+# 同一时间只跑一个，避免两次运行同时签到
+concurrency:
+  group: cloud189-checkin
+  cancel-in-progress: false
+
 jobs:
+  check-today:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.decide.outputs.skip }}
+      today: ${{ steps.date.outputs.today }}
+    steps:
+      - name: 📅 Today (Asia/Shanghai)
+        id: date
+        run: echo "today=$(TZ=Asia/Shanghai date +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: 🔍 Already checked in today?
+        id: marker
+        uses: actions/cache/restore@v4
+        with:
+          path: .checkin-done
+          key: checkin-done-${{ steps.date.outputs.today }}
+          lookup-only: true
+
+      - name: 🚦 Decide
+        id: decide
+        run: |
+          # 只有定时触发才会因"今天已签到"而跳过；手动/推送触发总是执行
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ steps.marker.outputs.cache-hit }}" = "true" ]; then
+            echo "今天（${{ steps.date.outputs.today }}）已签到成功，本次跳过"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-and-deploy:
+    needs: check-today
+    if: needs.check-today.outputs.skip != 'true'
     runs-on: ubuntu-latest
     environment: user
     steps:
@@ -17,10 +56,10 @@ jobs:
         run: sleep $((RANDOM % 301))
 
       - name: 🔌 Check out code
-        uses: actions/checkout@main
+        uses: actions/checkout@v7
 
       - name: 🔨 Setup Node.js environment
-        uses: actions/setup-node@main
+        uses: actions/setup-node@v7
         with:
           node-version: 18
           cache: npm
@@ -29,7 +68,7 @@ jobs:
         if: vars.debug == '1'
         run: |
           echo "CLOUD189_VERBOSE=1" >> $GITHUB_ENV
-      
+
       - name: 📹 Restore cached Cookie
         id: cache-cookie-restore
         uses: actions/cache/restore@v4
@@ -38,23 +77,36 @@ jobs:
           key: cloud189-token-${{ hashFiles('.token/*.json') }}
           restore-keys: cloud189-token-
 
-      - name: 🔧 Init secrets
-        uses: shine1594/secrets-to-env-action@master
-        with:
-          secrets: ${{ toJSON(secrets) }}
-          secrets_env: production
-          prefix_prod: ""
-          file_name_prod: .env
-
       - name: 📡 Init dependencies
         run: npm install
 
+      # 只把签到需要的密钥交给签到程序，不再经过第三方 Action
+      # 以后如需新增推送方式，在这里加一行对应的 secrets 即可
       - name: 🚀 Run
-        uses: nick-fields/retry@master
+        env:
+          TY_USERNAME_1: ${{ secrets.TY_USERNAME_1 }}
+          TY_PASSWORD_1: ${{ secrets.TY_PASSWORD_1 }}
+          SENDKEY: ${{ secrets.SENDKEY }}
+        run: |
+          for i in 1 2 3; do
+            if timeout 30m npm start; then
+              exit 0
+            fi
+            echo "第 $i 次运行失败"
+            [ "$i" -lt 3 ] && sleep 30
+          done
+          exit 1
+
+      - name: ✅ Mark today as done
+        run: |
+          mkdir -p .checkin-done
+          echo "${{ needs.check-today.outputs.today }}" > .checkin-done/date
+
+      - name: 💾 Save today marker
+        uses: actions/cache/save@v4
         with:
-          timeout_minutes: 30
-          max_attempts: 3
-          command: npm start
+          path: .checkin-done
+          key: checkin-done-${{ needs.check-today.outputs.today }}
 
       - name: 🔑 Compute token hash
         if: always()
@@ -80,9 +132,9 @@ jobs:
           git push
 
       - name: 🎉 Delete old workflow run
-        uses: Mattraks/delete-workflow-runs@main
+        uses: Mattraks/delete-workflow-runs@93cc6b310f2e1f16ade2cf51be59f08a95475721 # v2.1.1
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
           retain_days: 0
-          keep_minimum_runs: 50
+          keep_minimum_runs: 100
